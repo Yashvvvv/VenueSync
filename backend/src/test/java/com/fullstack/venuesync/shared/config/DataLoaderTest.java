@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fullstack.venuesync.events.domain.Event;
 import com.fullstack.venuesync.events.domain.EventStatusEnum;
+import com.fullstack.venuesync.events.domain.SalesStatus;
 import com.fullstack.venuesync.events.repository.EventImageRepository;
 import com.fullstack.venuesync.events.repository.EventRepository;
 import com.fullstack.venuesync.events.service.EventImageService;
@@ -75,6 +76,36 @@ class DataLoaderTest {
     loader.run();
     assertEquals(events, eventRepository.count()); // the second start changes nothing
     assertEquals(12, events);
+  }
+
+  @Test
+  void anEndedDemoEventGoesBackOnSaleWithNewDatesAndAnUpcomingOneKeepsIts() {
+    LocalDateTime now = LocalDateTime.now();
+    Event ended = demo("Jazz Nights at Bandra Fort", "Bandra Fort Amphitheatre, Mumbai");
+    ended.setStart(now.minusDays(3));
+    ended.setEnd(now.minusDays(3).plusHours(3));
+    ended.setSalesEnd(now.minusDays(3).minusHours(1));
+    ended.setStatus(EventStatusEnum.COMPLETED);
+    LocalDateTime upcoming = now.plusDays(2).withNano(0);
+    Event untouched = demo("Kabaddi League Finals", "Thyagaraj Sports Complex, New Delhi");
+    untouched.setStart(upcoming);
+    entityManager.flush();
+    UUID id = ended.getId();
+
+    loader.run();
+    entityManager.clear();
+
+    Event renewed = eventRepository.findById(id).orElseThrow(); // same row, so its tickets and photo stay attached
+    assertEquals(EventStatusEnum.PUBLISHED, renewed.getStatus());
+    assertTrue(renewed.getStart().isAfter(now));
+    assertEquals(SalesStatus.ON_SALE, renewed.salesStatusAt(LocalDateTime.now()));
+    assertEquals(3, renewed.getTicketTypes().size());
+    assertEquals(upcoming, demo("Kabaddi League Finals", "Thyagaraj Sports Complex, New Delhi").getStart());
+    assertEquals(12, eventRepository.count());
+  }
+
+  private Event demo(String name, String venue) {
+    return eventRepository.findFirstByNameAndVenueAndOrganizerIsNull(name, venue).orElseThrow();
   }
 
   @Test

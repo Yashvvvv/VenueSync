@@ -11,7 +11,7 @@ import com.fullstack.venuesync.tickets.service.TicketExpirationService;
 
 /**
  * Configuration class for scheduled tasks.
- * Handles automatic ticket expiration and event status updates.
+ * Handles automatic ticket expiration, event status updates and keeping the demo catalogue upcoming.
  */
 @Configuration
 @EnableScheduling
@@ -21,6 +21,7 @@ public class ScheduledTasksConfig {
 
   private final TicketExpirationService ticketExpirationService;
   private final EventStatusService eventStatusService;
+  private final DataLoader dataLoader;
 
   /**
    * Runs every 5 minutes to check for and expire tickets for events that have ended.
@@ -48,6 +49,16 @@ public class ScheduledTasksConfig {
       eventStatusService.completeEndedEvents();
     } catch (Exception e) {
       log.error("Error during scheduled event completion", e);
+    }
+  }
+
+  /** Every hour, gives demo events that have ended new dates. Startup alone isn't enough: the server can run for weeks. */
+  @Scheduled(fixedRate = 3600000, initialDelay = 3600000)
+  public void refreshDemoCatalogueTask() {
+    try {
+      dataLoader.run();
+    } catch (Exception e) {
+      log.error("Error during scheduled demo catalogue refresh", e);
     }
   }
 }

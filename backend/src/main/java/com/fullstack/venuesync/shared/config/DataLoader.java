@@ -21,9 +21,10 @@ import org.springframework.transaction.support.TransactionTemplate;
  * The demo catalogue: twelve events across India, each with INR prices and a photo (from Unsplash, free to use; see
  * resources/demo-events/CREDITS.md).
  *
- * <p>Runs on every start and only ever converges: an event that's missing is created; one still carrying its old
- * US demo name is rewritten in place (same id, so tickets already bought for it stay valid); one without a photo gets
- * its photo. A demo event is one with no organizer and its exact name and venue (the old US ones by theirs), so an
+ * <p>Runs on every start and every hour (ScheduledTasksConfig), and only ever converges: an event that's missing is
+ * created; one still carrying its old US demo name is rewritten in place (same id, so tickets already bought for it
+ * stay valid); one that has ended gets new dates, so the catalogue never runs empty; one without a photo gets its
+ * photo. A demo event is one with no organizer and its exact name and venue (the old US ones by theirs), so an
  * organizer's event is never touched, even one named exactly like a demo.
  */
 @Component
@@ -39,6 +40,7 @@ public class DataLoader implements CommandLineRunner {
   public void run(String... args) {
     int created = 0;
     int rewritten = 0;
+    int renewed = 0;
     for (Demo demo : DEMOS) {
       try {
         // One transaction per event: the photo's bulk update clears the persistence context, and a failure in one
@@ -46,14 +48,17 @@ public class DataLoader implements CommandLineRunner {
         Outcome outcome = transactions.execute(status -> converge(demo));
         if (outcome == Outcome.CREATED) created++;
         if (outcome == Outcome.REWRITTEN) rewritten++;
+        if (outcome == Outcome.RENEWED) renewed++;
       } catch (RuntimeException e) {
         log.warn("Demo event '{}' skipped: {}", demo.name(), e.getMessage());
       }
     }
-    log.info("Demo catalogue: {} created, {} rewritten for India.", created, rewritten);
+    if (created + rewritten + renewed > 0) {
+      log.info("Demo catalogue: {} created, {} rewritten for India, {} given new dates.", created, rewritten, renewed);
+    }
   }
 
-  private enum Outcome { CREATED, REWRITTEN, UNCHANGED }
+  private enum Outcome { CREATED, REWRITTEN, RENEWED, UNCHANGED }
 
   private Outcome converge(Demo demo) {
     LocalDateTime now = LocalDateTime.now();
@@ -62,6 +67,11 @@ public class DataLoader implements CommandLineRunner {
     Event event;
     if (current.isPresent()) {
       event = current.get();
+      if (isOver(event, now)) {
+        schedule(demo, event, now);
+        event = eventRepository.saveAndFlush(event);
+        outcome = Outcome.RENEWED;
+      }
     } else {
       Optional<Event> legacy = eventRepository.findFirstByNameAndVenueAndOrganizerIsNull(demo.legacyName(), demo.legacyVenue());
       event = legacy.orElseGet(Event::new);
@@ -81,13 +91,8 @@ public class DataLoader implements CommandLineRunner {
     event.setVenue(demo.venue());
     // ponytail: a rewritten demo event whose dates have passed is moved into the future so the catalogue looks
     // alive; a real organizer's event is never rewritten.
-    boolean over = event.getEnd() != null && event.getEnd().isBefore(now);
-    if (fresh || over || event.getStart() == null) {
-      event.setStart(now.plusDays(demo.startDay()).withHour(demo.startHour()).withMinute(demo.startMinute()).withSecond(0).withNano(0));
-      event.setEnd(now.plusDays(demo.endDay()).withHour(demo.endHour()).withMinute(demo.endMinute()).withSecond(0).withNano(0));
-      event.setSalesStart(now.plusDays(demo.salesStartDay()).withSecond(0).withNano(0));
-      event.setSalesEnd(event.getStart().minusHours(1));
-      event.setStatus(EventStatusEnum.PUBLISHED);
+    if (fresh || isOver(event, now) || event.getStart() == null) {
+      schedule(demo, event, now);
     }
     for (Tier tier : demo.tiers()) {
       TicketType type = event.getTicketTypes().stream()
@@ -107,6 +112,19 @@ public class DataLoader implements CommandLineRunner {
     }
   }
 
+  private static boolean isOver(Event event, LocalDateTime now) {
+    return event.getEnd() != null && event.getEnd().isBefore(now);
+  }
+
+  /** Dates the event from [now] and puts it on sale (an ended event was marked COMPLETED). */
+  private static void schedule(Demo demo, Event event, LocalDateTime now) {
+    event.setStart(now.plusDays(demo.startDay()).withHour(demo.startHour()).withMinute(demo.startMinute()).withSecond(0).withNano(0));
+    event.setEnd(now.plusDays(demo.endDay()).withHour(demo.endHour()).withMinute(demo.endMinute()).withSecond(0).withNano(0));
+    event.setSalesStart(now.plusDays(demo.salesStartDay()).withSecond(0).withNano(0));
+    event.setSalesEnd(event.getStart().minusHours(1));
+    event.setStatus(EventStatusEnum.PUBLISHED);
+  }
+
   private static byte[] photo(String file) {
     try (InputStream in = new ClassPathResource("demo-events/" + file + ".jpg").getInputStream()) {
       return in.readAllBytes();
@@ -115,7 +133,7 @@ public class DataLoader implements CommandLineRunner {
     }
   }
 
-  /** Day offsets are from the first start; times are wall clock (ADR-003). */
+  /** Day offsets are from the moment the event is scheduled; times are wall clock (ADR-003). */
   private record Demo(String name, String legacyName, String venue, String legacyVenue, String photo,
       int startDay, int startHour, int startMinute, int endDay, int endHour, int endMinute, int salesStartDay,
       List<Tier> tiers) {}
